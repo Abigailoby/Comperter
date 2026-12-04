@@ -8,6 +8,14 @@ yarn-error.log*
 # Dependency directories
 node_modules/
 
+# Next.js
+.next/
+out/
+next-env.d.ts
+
+# Vercel
+.vercel
+
 # OS metadata
 .DS_Store
 Thumbs.db
