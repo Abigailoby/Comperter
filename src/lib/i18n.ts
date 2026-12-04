@@ -49,6 +49,10 @@ export const translations = {
     toast_done: "Semua file selesai diproses!",
     toast_clipboard: "Gambar ditempel dari clipboard",
     faq_title: "Bantuan Singkat",
+    btn_history: "Riwayat",
+    history_title: "Riwayat Konversi",
+    history_empty: "Belum ada riwayat konversi yang tersimpan.",
+    history_clear: "Hapus Semua",
   },
   en: {
     badge_privacy: "100% Private in Browser",
@@ -98,5 +102,9 @@ export const translations = {
     toast_done: "All files finished processing!",
     toast_clipboard: "Image pasted from clipboard",
     faq_title: "Quick Help",
+    btn_history: "History",
+    history_title: "Conversion History",
+    history_empty: "No saved conversion history yet.",
+    history_clear: "Clear All",
   },
 } as const;

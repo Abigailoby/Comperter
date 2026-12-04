@@ -5,6 +5,7 @@ import JSZip from "jszip";
 import {
   CheckCircle2,
   ChevronDown,
+  Clock,
   Download,
   FileText,
   Image as ImageIcon,
@@ -33,7 +34,16 @@ import {
   PdfDpiOption,
 } from "@/lib/pdf-helper";
 import { Lang, translations } from "@/lib/i18n";
+import {
+  addHistoryEntry,
+  clearAllHistory,
+  deleteHistoryEntry,
+  getAllHistory,
+  HistoryEntry,
+} from "@/lib/history";
 import { CompareModal, FileItem } from "@/components/CompareModal";
+import { FlagIcon } from "@/components/FlagIcon";
+import { HistoryModal } from "@/components/HistoryModal";
 
 export function ComperterApp() {
   const [lang, setLang] = useState<Lang>("id");
@@ -46,6 +56,8 @@ export function ComperterApp() {
   const [isZipping, setIsZipping] = useState(false);
   const [activeModalId, setActiveModalId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [historyItems, setHistoryItems] = useState<HistoryEntry[]>([]);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
   // Settings State
   const [mode, setMode] = useState<CompressionMode>("quality");
@@ -90,6 +102,8 @@ export function ComperterApp() {
     const initialTheme = savedTheme || (prefersDark ? "dark" : "light");
     setTheme(initialTheme);
     document.documentElement.classList.toggle("dark", initialTheme === "dark");
+
+    void getAllHistory().then((items) => setHistoryItems(items));
   }, []);
 
   const toggleTheme = () => {
@@ -141,6 +155,26 @@ export function ComperterApp() {
     }, 100);
   }, []);
 
+  const saveToHistory = useCallback(
+    async (origName: string, origSize: number, res: NonNullable<FileItem["result"]>) => {
+      const entry: HistoryEntry = {
+        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        origName,
+        outputName: generateTargetFilename(origName, res.mimeType),
+        origSize,
+        compressedSize: res.compressedSize,
+        savingsPercent: res.savings.percent,
+        mimeType: res.mimeType,
+        createdAt: Date.now(),
+        blob: res.blob,
+      };
+      await addHistoryEntry(entry);
+      const updated = await getAllHistory();
+      setHistoryItems(updated);
+    },
+    []
+  );
+
   const processItems = useCallback(
     async (itemsToProcess: FileItem[], opts = currentOptions) => {
       if (itemsToProcess.length === 0) return;
@@ -176,6 +210,7 @@ export function ComperterApp() {
                 };
               })
             );
+            void saveToHistory(item.name, item.origSize, pdfOut.result);
           } else {
             const result = await processImage(item.file, opts);
             setFiles((prev) =>
@@ -188,6 +223,7 @@ export function ComperterApp() {
                 return { ...f, status: "done", result, error: null };
               })
             );
+            void saveToHistory(item.name, item.origSize, result);
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Gagal memproses gambar";
@@ -200,7 +236,7 @@ export function ComperterApp() {
       setPrepareMessage("");
       showToast(translations[lang].toast_done, "success");
     },
-    [currentOptions, lang, pdfDpi, showToast]
+    [currentOptions, lang, pdfDpi, saveToHistory, showToast]
   );
 
   const addFiles = useCallback(
@@ -380,6 +416,27 @@ export function ComperterApp() {
     document.body.removeChild(a);
   };
 
+  const downloadHistoryEntry = (entry: HistoryEntry) => {
+    const url = URL.createObjectURL(entry.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = entry.outputName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteHistory = async (id: string) => {
+    await deleteHistoryEntry(id);
+    setHistoryItems((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleClearHistory = async () => {
+    await clearAllHistory();
+    setHistoryItems([]);
+  };
+
   const downloadAllZip = async () => {
     const doneItems = files.filter((f) => f.status === "done" && f.result);
     if (doneItems.length === 0) return;
@@ -462,11 +519,27 @@ export function ComperterApp() {
 
             <button
               type="button"
+              onClick={() => setIsHistoryOpen(true)}
+              className="cursor-pointer px-2.5 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition flex items-center gap-1.5 text-xs font-semibold"
+              title={dict.history_title}
+            >
+              <Clock className="w-4 h-4" />
+              <span className="hidden sm:inline">{dict.btn_history}</span>
+              {historyItems.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300">
+                  {historyItems.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={toggleLanguage}
-              className="cursor-pointer px-2.5 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition text-xs font-semibold"
+              className="cursor-pointer px-2.5 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition flex items-center gap-1.5 text-xs font-semibold"
               title="Ganti Bahasa / Change Language"
             >
-              {lang === "id" ? "🇮🇩 ID" : "🇬🇧 EN"}
+              <FlagIcon lang={lang} />
+              <span>{lang === "id" ? "ID" : "EN"}</span>
             </button>
 
             <button
@@ -1057,6 +1130,17 @@ export function ComperterApp() {
         lang={lang}
         onClose={() => setActiveModalId(null)}
         onDownload={downloadSingle}
+      />
+
+      {/* History Modal */}
+      <HistoryModal
+        isOpen={isHistoryOpen}
+        items={historyItems}
+        lang={lang}
+        onClose={() => setIsHistoryOpen(false)}
+        onDownload={downloadHistoryEntry}
+        onDelete={handleDeleteHistory}
+        onClearAll={handleClearHistory}
       />
 
       {/* Minimal Footer */}
