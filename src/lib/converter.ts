@@ -3,7 +3,11 @@ export type OutputFormat =
   | "image/jpg"
   | "image/webp"
   | "image/png"
-  | "application/pdf";
+  | "application/pdf"
+  | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+export const DOCX_MIME =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document" as const;
 export type CompressionMode = "quality" | "target_size";
 
 export interface ProcessOptions {
@@ -305,6 +309,8 @@ export async function processImage(
 
 export function getFileExtensionForMime(mimeType: string): string {
   switch (mimeType) {
+    case "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+      return ".docx";
     case "application/pdf":
       return ".pdf";
     case "image/jpg":

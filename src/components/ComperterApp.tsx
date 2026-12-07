@@ -22,6 +22,7 @@ import {
 import {
   calculateSavings,
   CompressionMode,
+  DOCX_MIME,
   formatBytes,
   generateTargetFilename,
   OutputFormat,
@@ -33,6 +34,7 @@ import {
   isPdfFile,
   PdfDpiOption,
 } from "@/lib/pdf-helper";
+import { convertImageToWord, convertPdfToWord } from "@/lib/pdf-to-word";
 import { Lang, translations } from "@/lib/i18n";
 import {
   addHistoryEntry,
@@ -186,13 +188,22 @@ export function ComperterApp() {
 
         try {
           if (item.isPdfDocument) {
-            const pdfOut = await compressPdfToPdf(item.file, opts, pdfDpi, (cur, total) => {
-              setPrepareMessage(
-                lang === "id"
-                  ? `Mengompres PDF (${item.name}): halaman ${cur}/${total}...`
-                  : `Compressing PDF (${item.name}): page ${cur}/${total}...`
-              );
-            });
+            const pdfOut =
+              opts.format === DOCX_MIME
+                ? await convertPdfToWord(item.file, pdfDpi, (cur, total) => {
+                    setPrepareMessage(
+                      lang === "id"
+                        ? `Mengonversi PDF ke Word (${item.name}): halaman ${cur}/${total}...`
+                        : `Converting PDF to Word (${item.name}): page ${cur}/${total}...`
+                    );
+                  })
+                : await compressPdfToPdf(item.file, opts, pdfDpi, (cur, total) => {
+                    setPrepareMessage(
+                      lang === "id"
+                        ? `Mengompres PDF (${item.name}): halaman ${cur}/${total}...`
+                        : `Compressing PDF (${item.name}): page ${cur}/${total}...`
+                    );
+                  });
             setFiles((prev) =>
               prev.map((f) => {
                 if (f.id !== item.id) return f;
@@ -212,7 +223,10 @@ export function ComperterApp() {
             );
             void saveToHistory(item.name, item.origSize, pdfOut.result);
           } else {
-            const result = await processImage(item.file, opts);
+            const result =
+              opts.format === DOCX_MIME
+                ? await convertImageToWord(item.file, opts)
+                : await processImage(item.file, opts);
             setFiles((prev) =>
               prev.map((f) => {
                 if (f.id !== item.id) return f;
@@ -251,7 +265,7 @@ export function ComperterApp() {
 
       for (const file of incoming) {
         if (isPdfFile(file)) {
-          if (outputFormat === "application/pdf") {
+          if (outputFormat === "application/pdf" || outputFormat === DOCX_MIME) {
             newItems.push({
               id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
               file,
@@ -654,6 +668,7 @@ export function ComperterApp() {
                   { value: "image/webp", label: "WEBP" },
                   { value: "image/png", label: "PNG" },
                   { value: "application/pdf", label: "PDF" },
+                  { value: DOCX_MIME, label: "Word (.docx)" },
                 ] as const
               ).map((fmt) => {
                 const active = outputFormat === fmt.value;
@@ -1026,7 +1041,11 @@ export function ComperterApp() {
                         <div className="flex items-center gap-1.5 mt-1.5">
                           {isDone && item.result ? (
                             <>
-                              {item.result.savings.isSmaller ? (
+                              {item.result.mimeType === DOCX_MIME ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
+                                  DOCX
+                                </span>
+                              ) : item.result.savings.isSmaller ? (
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
                                   -{item.result.savings.percent}% {dict.card_badge_saved}
                                 </span>

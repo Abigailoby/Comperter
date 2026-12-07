@@ -19,6 +19,7 @@
   "author": "Antigravity",
   "license": "MIT",
   "dependencies": {
+    "docx": "^9.16.2",
     "jszip": "^3.10.2",
     "lucide-react": "^1.87.0",
     "next": "^16.5.0",

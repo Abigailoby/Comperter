@@ -102,6 +102,9 @@ export function HistoryModal({
           ) : (
             items.map((entry) => {
               const isPdf = entry.mimeType === "application/pdf";
+              const isDocx =
+                entry.mimeType ===
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
               return (
                 <div
                   key={entry.id}
@@ -112,10 +115,12 @@ export function HistoryModal({
                       className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${
                         isPdf
                           ? "bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400"
-                          : "bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400"
+                          : isDocx
+                            ? "bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400"
+                            : "bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400"
                       }`}
                     >
-                      {isPdf ? (
+                      {isPdf || isDocx ? (
                         <FileText className="w-4 h-4" />
                       ) : (
                         <ImageIcon className="w-4 h-4" />

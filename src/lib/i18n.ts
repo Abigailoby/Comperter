@@ -6,7 +6,7 @@ export const translations = {
     hero_title_1: "Konversi & Kompres",
     hero_title_2: "Tanpa Buram",
     hero_desc:
-      "Ubah gambar & PDF ke JPEG, JPG, WEBP, PNG, atau PDF terkompresi dengan hasil tetap tajam.",
+      "Ubah gambar & PDF ke JPEG, JPG, WEBP, PNG, PDF terkompresi, atau Word (.docx) dengan kualitas & data tetap terjaga.",
     drop_cta: "Pilih file gambar atau PDF",
     drop_cta_suffix: "atau seret ke sini",
     drop_support: "JPG, PNG, WEBP, BMP, PDF • Ctrl+V untuk paste",
@@ -59,7 +59,7 @@ export const translations = {
     hero_title_1: "Convert & Compress",
     hero_title_2: "Crystal Clear",
     hero_desc:
-      "Convert images & PDFs to JPEG, JPG, WEBP, PNG, or compressed PDF while keeping sharp quality.",
+      "Convert images & PDFs to JPEG, JPG, WEBP, PNG, compressed PDF, or Word (.docx) while preserving quality and data.",
     drop_cta: "Select images or PDF",
     drop_cta_suffix: "or drag & drop here",
     drop_support: "JPG, PNG, WEBP, BMP, PDF • Ctrl+V to paste",
