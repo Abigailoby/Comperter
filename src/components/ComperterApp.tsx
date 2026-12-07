@@ -190,11 +190,12 @@ export function ComperterApp() {
           if (item.isPdfDocument) {
             const pdfOut =
               opts.format === DOCX_MIME
-                ? await convertPdfToWord(item.file, pdfDpi, (cur, total) => {
+                ? await convertPdfToWord(item.file, pdfDpi, (cur, total, detail) => {
+                    const suffix = detail ? ` • ${detail}` : "";
                     setPrepareMessage(
                       lang === "id"
-                        ? `Mengonversi PDF ke Word (${item.name}): halaman ${cur}/${total}...`
-                        : `Converting PDF to Word (${item.name}): page ${cur}/${total}...`
+                        ? `Mengonversi PDF ke Word (${item.name}): halaman ${cur}/${total}${suffix}`
+                        : `Converting PDF to Word (${item.name}): page ${cur}/${total}${suffix}`
                     );
                   })
                 : await compressPdfToPdf(item.file, opts, pdfDpi, (cur, total) => {

@@ -4,8 +4,8 @@ import {
   calculateSavings,
   canvasToBlob,
   DOCX_MIME,
-  loadImage,
   drawToCanvas,
+  loadImage,
   ProcessOptions,
   ProcessResult,
 } from "./converter";
@@ -20,14 +20,21 @@ interface RawTextItem {
   fontSize: number;
   bold: boolean;
   italic: boolean;
-  hasEOL?: boolean;
+}
+
+interface LineSegment {
+  x: number;
+  endX: number;
+  items: RawTextItem[];
 }
 
 interface TextLine {
   y: number;
   avgFontSize: number;
   minX: number;
+  maxX: number;
   items: RawTextItem[];
+  segments: LineSegment[];
 }
 
 const MAX_CANVAS_DIMENSION = 8192;
@@ -39,10 +46,37 @@ function detectFontStyle(fontName: string, fontFamily?: string): { bold: boolean
   return { bold, italic };
 }
 
+function splitLineIntoSegments(items: RawTextItem[]): LineSegment[] {
+  if (items.length === 0) return [];
+  const sorted = [...items].sort((a, b) => a.x - b.x);
+  const segments: LineSegment[] = [];
+
+  for (const item of sorted) {
+    const itemWidth = item.width || item.str.length * item.fontSize * 0.5;
+    const itemEndX = item.x + itemWidth;
+    const lastSeg = segments[segments.length - 1];
+
+    if (!lastSeg) {
+      segments.push({ x: item.x, endX: itemEndX, items: [item] });
+      continue;
+    }
+
+    const gap = item.x - lastSeg.endX;
+    // Large horizontal gap indicates a separate column or table cell
+    if (gap > Math.max(18, item.fontSize * 1.8)) {
+      segments.push({ x: item.x, endX: itemEndX, items: [item] });
+    } else {
+      lastSeg.items.push(item);
+      lastSeg.endX = Math.max(lastSeg.endX, itemEndX);
+    }
+  }
+
+  return segments;
+}
+
 function groupItemsIntoLines(items: RawTextItem[]): TextLine[] {
   if (items.length === 0) return [];
 
-  // Sort top-to-bottom (higher y first in PDF coordinate space), then left-to-right
   const sorted = [...items].sort((a, b) => {
     const tol = Math.max(2, Math.min(a.fontSize, b.fontSize) * 0.45);
     if (Math.abs(b.y - a.y) > tol) return b.y - a.y;
@@ -54,43 +88,84 @@ function groupItemsIntoLines(items: RawTextItem[]): TextLine[] {
   for (const item of sorted) {
     const lastLine = lines[lines.length - 1];
     const tol = lastLine ? Math.max(2, lastLine.avgFontSize * 0.45) : 4;
+    const itemEndX = item.x + (item.width || item.str.length * item.fontSize * 0.5);
 
     if (lastLine && Math.abs(lastLine.y - item.y) <= tol) {
       lastLine.items.push(item);
       lastLine.avgFontSize =
         lastLine.items.reduce((sum, it) => sum + it.fontSize, 0) / lastLine.items.length;
       lastLine.minX = Math.min(lastLine.minX, item.x);
+      lastLine.maxX = Math.max(lastLine.maxX, itemEndX);
     } else {
       lines.push({
         y: item.y,
         avgFontSize: item.fontSize,
         minX: item.x,
+        maxX: itemEndX,
         items: [item],
+        segments: [],
       });
     }
   }
 
-  // Ensure each line's items are strictly ordered left-to-right
   for (const line of lines) {
     line.items.sort((a, b) => a.x - b.x);
+    line.segments = splitLineIntoSegments(line.items);
   }
 
   return lines;
 }
 
+function isListStart(text: string): boolean {
+  const trimmed = text.trimStart();
+  return /^([•●○▪▫\-*]|\d+[.)]|[a-zA-Z][.)])\s+/.test(trimmed);
+}
+
+async function runOcrOnCanvas(
+  canvas: HTMLCanvasElement,
+  onOcrProgress?: (pct: number) => void
+): Promise<string[]> {
+  const { createWorker } = await import("tesseract.js");
+  const worker = await createWorker(["eng", "ind"], 1, {
+    logger: (m) => {
+      if (m.status === "recognizing text" && typeof m.progress === "number") {
+        onOcrProgress?.(Math.round(m.progress * 100));
+      }
+    },
+  });
+
+  try {
+    const { data } = await worker.recognize(canvas);
+    const rawText = (data.text || "").trim();
+    if (!rawText) return [];
+    return rawText
+      .split(/\r?\n/)
+      .map((l) => l.trimEnd())
+      .filter((l, idx, arr) => l.length > 0 || (idx > 0 && arr[idx - 1].length > 0));
+  } finally {
+    await worker.terminate();
+  }
+}
+
 export async function convertPdfToWord(
   pdfFile: File,
   dpi: PdfDpiOption = 300,
-  onProgress?: (currentPage: number, totalPages: number) => void
+  onProgress?: (currentPage: number, totalPages: number, detail?: string) => void
 ): Promise<{ result: ProcessResult; origPreviewUrl: string }> {
   const pdfjsLib = await import("pdfjs-dist");
   const {
+    AlignmentType,
+    BorderStyle,
     Document,
     HeadingLevel,
     ImageRun,
     Packer,
     Paragraph,
+    Table,
+    TableCell,
+    TableRow,
     TextRun,
+    WidthType,
   } = await import("docx");
 
   if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -120,9 +195,12 @@ export async function convertPdfToWord(
     const page = await pdfDoc.getPage(pageNum);
     const baseViewport = page.getViewport({ scale: 1 });
 
-    // Generate preview image for page 1 (used in card thumbnail & CompareModal)
+    // Render page 1 preview thumbnail
     if (pageNum === 1) {
-      const previewScale = Math.min(2.0, MAX_CANVAS_DIMENSION / Math.max(baseViewport.width, baseViewport.height));
+      const previewScale = Math.min(
+        2.0,
+        MAX_CANVAS_DIMENSION / Math.max(baseViewport.width, baseViewport.height)
+      );
       const previewVp = page.getViewport({ scale: previewScale });
       const previewCanvas = document.createElement("canvas");
       previewCanvas.width = Math.floor(previewVp.width);
@@ -154,7 +232,6 @@ export async function convertPdfToWord(
       if (!("str" in item)) continue;
       const str = item.str;
       if (!str || !str.trim()) {
-        // Keep single space if it's meaningful between runs
         if (str === " " && rawItems.length > 0) {
           rawItems[rawItems.length - 1].str += " ";
         }
@@ -176,27 +253,106 @@ export async function convertPdfToWord(
         fontSize,
         bold,
         italic,
-        hasEOL: item.hasEOL,
       });
     }
 
-    // Page dimensions in twips (1 pt = 20 twips)
     const pageWidthTwips = Math.round(baseViewport.width * 20);
     const pageHeightTwips = Math.round(baseViewport.height * 20);
-    const marginTwips = 720; // 0.5 inch margin
+    const marginTwips = 720; // 0.5 inch
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const children: any[] = [];
 
-    if (totalExtractedChars >= 15) {
-      // Digital text-rich PDF: reconstruct editable paragraphs preserving style & layout
+    if (totalExtractedChars >= 5) {
+      // Editable digital PDF reconstruction (paragraphs, headings, alignment, & tables)
       const lines = groupItemsIntoLines(rawItems);
-
-      // Find median body font size
       const fontSizes = lines.map((l) => l.avgFontSize).sort((a, b) => a - b);
       const medianFontSize = fontSizes[Math.floor(fontSizes.length / 2)] || 11;
 
-      // Group consecutive lines into paragraphs based on vertical spacing
+      const buildRunsForItems = (items: RawTextItem[], forceBold = false) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const runs: any[] = [];
+        let prevEndX: number | null = null;
+
+        for (const item of items) {
+          let prefix = "";
+          if (prevEndX !== null) {
+            const gap = item.x - prevEndX;
+            if (gap > item.fontSize * 0.25 && !runs[runs.length - 1]?.text?.endsWith?.(" ")) {
+              prefix = " ";
+            }
+          }
+
+          const halfPoints = Math.min(72, Math.max(14, Math.round(item.fontSize * 2)));
+          runs.push(
+            new TextRun({
+              text: `${prefix}${item.str}`,
+              bold: item.bold || forceBold,
+              italics: item.italic,
+              size: halfPoints,
+              font: "Calibri",
+            })
+          );
+
+          prevEndX = item.x + (item.width || item.str.length * item.fontSize * 0.5);
+        }
+        return runs;
+      };
+
+      const detectAlignment = (line: TextLine) => {
+        const pageW = baseViewport.width;
+        const center = (line.minX + line.maxX) / 2;
+        const pageCenter = pageW / 2;
+        if (
+          Math.abs(center - pageCenter) < pageW * 0.06 &&
+          line.minX > 55 &&
+          line.maxX < pageW - 55
+        ) {
+          return AlignmentType.CENTER;
+        }
+        if (line.minX > pageW * 0.52 && line.maxX > pageW * 0.78) {
+          return AlignmentType.RIGHT;
+        }
+        return AlignmentType.LEFT;
+      };
+
+      const flushTableBlock = (tableLines: TextLine[]) => {
+        const maxCols = Math.max(...tableLines.map((l) => l.segments.length));
+        const colWidthPct = Math.floor(100 / Math.max(1, maxCols));
+
+        const rows = tableLines.map(
+          (line) =>
+            new TableRow({
+              children: Array.from({ length: maxCols }, (_, colIdx) => {
+                const seg = line.segments[colIdx];
+                return new TableCell({
+                  width: { size: colWidthPct, type: WidthType.PERCENTAGE },
+                  borders: {
+                    top: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+                    bottom: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+                    left: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+                    right: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+                  },
+                  children: [
+                    new Paragraph({
+                      spacing: { after: 40, before: 40 },
+                      children: seg ? buildRunsForItems(seg.items) : [new TextRun({ text: "" })],
+                    }),
+                  ],
+                });
+              }),
+            })
+        );
+
+        children.push(
+          new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            rows,
+          })
+        );
+        children.push(new Paragraph({ spacing: { after: 120 }, children: [] }));
+      };
+
       let currentParaLines: TextLine[] = [];
 
       const flushParagraph = (paraLines: TextLine[], spaceAfterPt = 6) => {
@@ -205,86 +361,97 @@ export async function convertPdfToWord(
         const firstLine = paraLines[0];
         const isHeading =
           paraLines.length <= 2 && firstLine.avgFontSize >= medianFontSize * 1.25;
+        const alignment = paraLines.length === 1 ? detectAlignment(firstLine) : AlignmentType.LEFT;
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const runs: any[] = [];
-
-        paraLines.forEach((line, lineIdx) => {
-          if (lineIdx > 0) {
+        paraLines.forEach((line, idx) => {
+          if (idx > 0) {
             runs.push(new TextRun({ text: " ", size: Math.round(line.avgFontSize * 2) }));
           }
-
-          let prevEndX: number | null = null;
-
-          for (const item of line.items) {
-            let prefix = "";
-            if (prevEndX !== null) {
-              const gap = item.x - prevEndX;
-              if (gap > item.fontSize * 1.5) {
-                prefix = "    ";
-              } else if (gap > item.fontSize * 0.25 && !runs[runs.length - 1]?.text?.endsWith?.(" ")) {
-                prefix = " ";
-              }
-            }
-
-            const halfPoints = Math.min(72, Math.max(14, Math.round(item.fontSize * 2)));
-            runs.push(
-              new TextRun({
-                text: `${prefix}${item.str}`,
-                bold: item.bold || isHeading,
-                italics: item.italic,
-                size: halfPoints,
-                font: "Calibri",
-              })
-            );
-
-            prevEndX = item.x + (item.width || item.str.length * item.fontSize * 0.5);
-          }
+          runs.push(...buildRunsForItems(line.items, isHeading));
         });
 
-        const indentPt = Math.max(0, Math.round((firstLine.minX - 36) * 0.5));
+        const indentPt =
+          alignment === AlignmentType.LEFT ? Math.max(0, Math.round((firstLine.minX - 42) * 0.5)) : 0;
 
         children.push(
           new Paragraph({
             heading: isHeading ? HeadingLevel.HEADING_2 : undefined,
+            alignment,
             spacing: {
               after: Math.round(spaceAfterPt * 20),
-              line: 276, // 1.15x comfortable line spacing
+              line: 276,
             },
-            indent: indentPt > 10 && indentPt < 200 ? { left: indentPt * 20 } : undefined,
+            indent: indentPt > 10 && indentPt < 180 ? { left: indentPt * 20 } : undefined,
             children: runs,
           })
         );
       };
 
-      for (let i = 0; i < lines.length; i++) {
+      let i = 0;
+      while (i < lines.length) {
         const line = lines[i];
-        const prev = lines[i - 1];
 
+        // Detect multi-column / table block (2+ consecutive multi-segment lines, or 3+ columns)
+        if (
+          line.segments.length >= 3 ||
+          (line.segments.length >= 2 && i + 1 < lines.length && lines[i + 1].segments.length >= 2)
+        ) {
+          flushParagraph(currentParaLines, 6);
+          currentParaLines = [];
+
+          const tableLines: TextLine[] = [line];
+          let j = i + 1;
+          while (j < lines.length && lines[j].segments.length >= 2) {
+            const gap = lines[j - 1].y - lines[j].y;
+            if (gap > lines[j].avgFontSize * 3.5) break;
+            tableLines.push(lines[j]);
+            j++;
+          }
+          flushTableBlock(tableLines);
+          i = j;
+          continue;
+        }
+
+        const prev = currentParaLines[currentParaLines.length - 1];
         if (!prev) {
           currentParaLines.push(line);
+          i++;
           continue;
         }
 
         const verticalGap = prev.y - line.y;
         const lineHeight = Math.max(prev.avgFontSize, line.avgFontSize);
+        const lineText = line.items.map((it) => it.str).join(" ");
         const isHeadingBoundary =
           prev.avgFontSize >= medianFontSize * 1.25 ||
           line.avgFontSize >= medianFontSize * 1.25;
         const isLargeIndentJump = Math.abs(line.minX - prev.minX) > lineHeight * 2.5;
+        const isCentered = detectAlignment(line) !== AlignmentType.LEFT;
 
-        if (verticalGap > lineHeight * 1.45 || isHeadingBoundary || isLargeIndentJump) {
-          const extraSpacePt = Math.min(18, Math.max(4, Math.round((verticalGap - lineHeight) * 0.5)));
+        if (
+          verticalGap > lineHeight * 1.45 ||
+          isHeadingBoundary ||
+          isLargeIndentJump ||
+          isListStart(lineText) ||
+          isCentered
+        ) {
+          const extraSpacePt = Math.min(
+            18,
+            Math.max(4, Math.round((verticalGap - lineHeight) * 0.5))
+          );
           flushParagraph(currentParaLines, extraSpacePt);
           currentParaLines = [line];
         } else {
           currentParaLines.push(line);
         }
+        i++;
       }
 
       flushParagraph(currentParaLines, 6);
     } else {
-      // Scanned / image-only PDF page: render at high DPI so zero data is lost
+      // Scanned / image-only PDF page: run browser OCR (eng+ind) so it becomes editable Word text!
       const requestedScale = dpi / 72;
       const maxDimScale = Math.min(
         MAX_CANVAS_DIMENSION / baseViewport.width,
@@ -309,34 +476,55 @@ export async function convertPdfToWord(
         intent: "print",
       }).promise;
 
-      const imgBlob = await canvasToBlob(canvas, "image/jpeg", 0.92);
-      const imgBuffer = await imgBlob.arrayBuffer();
+      onProgress?.(pageNum, numPages, "OCR 0%");
+      const ocrLines = await runOcrOnCanvas(canvas, (pct) => {
+        onProgress?.(pageNum, numPages, `OCR ${pct}%`);
+      });
 
-      // Fit image inside printable Word page area (in pixels at 96 DPI: points * 96 / 72)
-      const printableWidthPx = Math.round(((baseViewport.width - 72) * 96) / 72);
-      const printableHeightPx = Math.round(((baseViewport.height - 72) * 96) / 72);
-      const imgRatio = canvas.width / canvas.height;
-      let drawW = printableWidthPx;
-      let drawH = Math.round(drawW / imgRatio);
-      if (drawH > printableHeightPx) {
-        drawH = printableHeightPx;
-        drawW = Math.round(drawH * imgRatio);
+      if (ocrLines.length > 0) {
+        for (const ocrLine of ocrLines) {
+          children.push(
+            new Paragraph({
+              spacing: { after: 100, line: 276 },
+              children: [
+                new TextRun({
+                  text: ocrLine,
+                  size: 22, // 11pt
+                  font: "Calibri",
+                }),
+              ],
+            })
+          );
+        }
+      } else {
+        // Pure illustration/diagram with zero recognizable text: embed crisp image as last resort
+        const imgBlob = await canvasToBlob(canvas, "image/jpeg", 0.92);
+        const imgBuffer = await imgBlob.arrayBuffer();
+        const printableWidthPx = Math.round(((baseViewport.width - 72) * 96) / 72);
+        const printableHeightPx = Math.round(((baseViewport.height - 72) * 96) / 72);
+        const imgRatio = canvas.width / canvas.height;
+        let drawW = printableWidthPx;
+        let drawH = Math.round(drawW / imgRatio);
+        if (drawH > printableHeightPx) {
+          drawH = printableHeightPx;
+          drawW = Math.round(drawH * imgRatio);
+        }
+
+        children.push(
+          new Paragraph({
+            children: [
+              new ImageRun({
+                type: "jpg",
+                data: new Uint8Array(imgBuffer),
+                transformation: {
+                  width: Math.max(100, drawW),
+                  height: Math.max(100, drawH),
+                },
+              }),
+            ],
+          })
+        );
       }
-
-      children.push(
-        new Paragraph({
-          children: [
-            new ImageRun({
-              type: "jpg",
-              data: new Uint8Array(imgBuffer),
-              transformation: {
-                width: Math.max(100, drawW),
-                height: Math.max(100, drawH),
-              },
-            }),
-          ],
-        })
-      );
     }
 
     sections.push({
@@ -392,7 +580,7 @@ export async function convertImageToWord(
   fileOrBlob: File | Blob,
   options: ProcessOptions = {}
 ): Promise<ProcessResult> {
-  const { Document, ImageRun, Packer, Paragraph } = await import("docx");
+  const { Document, ImageRun, Packer, Paragraph, TextRun } = await import("docx");
 
   const img = await loadImage(fileOrBlob);
   const origWidth = img.naturalWidth || img.width;
@@ -401,40 +589,60 @@ export async function convertImageToWord(
 
   const canvas = drawToCanvas(img, origWidth, origHeight, "image/jpeg");
   const jpgBlob = await canvasToBlob(canvas, "image/jpeg", quality);
-  const jpgBuffer = await jpgBlob.arrayBuffer();
   const previewUrl = URL.createObjectURL(jpgBlob);
 
-  // Fit inside standard A4 printable width (~620 px at 96 DPI)
-  const maxW = 620;
-  const maxH = 880;
-  const ratio = origWidth / origHeight;
-  let drawW = Math.min(origWidth, maxW);
-  let drawH = Math.round(drawW / ratio);
-  if (drawH > maxH) {
-    drawH = maxH;
-    drawW = Math.round(drawH * ratio);
+  // Try OCR on the image first so image documents also become editable Word text if text exists
+  const ocrLines = await runOcrOnCanvas(canvas);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const children: any[] = [];
+
+  if (ocrLines.length > 0 && ocrLines.join("").trim().length >= 10) {
+    for (const line of ocrLines) {
+      children.push(
+        new Paragraph({
+          spacing: { after: 100, line: 276 },
+          children: [
+            new TextRun({
+              text: line,
+              size: 22,
+              font: "Calibri",
+            }),
+          ],
+        })
+      );
+    }
+  } else {
+    const jpgBuffer = await jpgBlob.arrayBuffer();
+    const maxW = 620;
+    const maxH = 880;
+    const ratio = origWidth / origHeight;
+    let drawW = Math.min(origWidth, maxW);
+    let drawH = Math.round(drawW / ratio);
+    if (drawH > maxH) {
+      drawH = maxH;
+      drawW = Math.round(drawH * ratio);
+    }
+
+    children.push(
+      new Paragraph({
+        children: [
+          new ImageRun({
+            type: "jpg",
+            data: new Uint8Array(jpgBuffer),
+            transformation: {
+              width: Math.max(50, drawW),
+              height: Math.max(50, drawH),
+            },
+          }),
+        ],
+      })
+    );
   }
 
   const doc = new Document({
     creator: "Comperter Pro",
-    sections: [
-      {
-        children: [
-          new Paragraph({
-            children: [
-              new ImageRun({
-                type: "jpg",
-                data: new Uint8Array(jpgBuffer),
-                transformation: {
-                  width: Math.max(50, drawW),
-                  height: Math.max(50, drawH),
-                },
-              }),
-            ],
-          }),
-        ],
-      },
-    ],
+    sections: [{ children }],
   });
 
   const docxBlob = await Packer.toBlob(doc);
