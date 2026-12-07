@@ -299,6 +299,7 @@ export function ComperterApp() {
                 }
               );
 
+              const groupId = `pdfgrp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
               for (const pageItem of extractedPages) {
                 newItems.push({
                   id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -307,6 +308,8 @@ export function ComperterApp() {
                   origSize: pageItem.file.size,
                   name: pageItem.file.name,
                   isFromPdf: true,
+                  sourcePdfFile: file,
+                  sourcePdfGroupId: groupId,
                   pdfDpi: pageItem.dpi,
                   status: "pending",
                   result: null,
@@ -391,8 +394,41 @@ export function ComperterApp() {
 
   const reprocessAll = () => {
     if (files.length === 0) return;
+
+    const wantsWholePdfDoc =
+      outputFormat === "application/pdf" || outputFormat === DOCX_MIME;
+
+    let nextFiles = files;
+    if (wantsWholePdfDoc && files.some((f) => f.sourcePdfFile && !f.isPdfDocument)) {
+      const seenGroups = new Set<string>();
+      const collapsed: FileItem[] = [];
+      for (const f of files) {
+        if (f.sourcePdfFile && f.sourcePdfGroupId) {
+          if (seenGroups.has(f.sourcePdfGroupId)) continue;
+          seenGroups.add(f.sourcePdfGroupId);
+          collapsed.push({
+            id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            file: f.sourcePdfFile,
+            origUrl: "",
+            origSize: f.sourcePdfFile.size,
+            name: f.sourcePdfFile.name,
+            isFromPdf: true,
+            isPdfDocument: true,
+            pdfDpi,
+            status: "pending",
+            result: null,
+            error: null,
+          });
+        } else {
+          collapsed.push(f);
+        }
+      }
+      nextFiles = collapsed;
+      setFiles(collapsed);
+    }
+
     scrollToResults();
-    void processItems(files, currentOptions);
+    void processItems(nextFiles, currentOptions);
   };
 
   const removeFile = (id: string) => {

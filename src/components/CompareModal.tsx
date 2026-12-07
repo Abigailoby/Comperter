@@ -13,6 +13,8 @@ export interface FileItem {
   name: string;
   isFromPdf?: boolean;
   isPdfDocument?: boolean;
+  sourcePdfFile?: File;
+  sourcePdfGroupId?: string;
   pdfDpi?: number;
   status: "pending" | "processing" | "done" | "error";
   result: ProcessResult | null;

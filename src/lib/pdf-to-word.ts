@@ -62,8 +62,8 @@ function splitLineIntoSegments(items: RawTextItem[]): LineSegment[] {
     }
 
     const gap = item.x - lastSeg.endX;
-    // Large horizontal gap indicates a separate column or table cell
-    if (gap > Math.max(18, item.fontSize * 1.8)) {
+    // Large horizontal gap indicates a separate column or right-aligned date/value
+    if (gap > Math.max(24, item.fontSize * 2.2)) {
       segments.push({ x: item.x, endX: itemEndX, items: [item] });
     } else {
       lastSeg.items.push(item);
@@ -157,10 +157,11 @@ export async function convertPdfToWord(
     AlignmentType,
     BorderStyle,
     Document,
-    HeadingLevel,
     ImageRun,
     Packer,
     Paragraph,
+    TabStopPosition,
+    TabStopType,
     Table,
     TableCell,
     TableRow,
@@ -258,14 +259,22 @@ export async function convertPdfToWord(
 
     const pageWidthTwips = Math.round(baseViewport.width * 20);
     const pageHeightTwips = Math.round(baseViewport.height * 20);
-    const marginTwips = 720; // 0.5 inch
+
+    // Estimate document left/right margin from body text (fallback to 54pt = 0.75 inch)
+    const lines = groupItemsIntoLines(rawItems);
+    const bodyLeftXs = lines.map((l) => l.minX).filter((x) => x >= 24 && x <= baseViewport.width * 0.35);
+    const estimatedLeftMarginPt =
+      bodyLeftXs.length > 0 ? Math.max(36, Math.min(...bodyLeftXs)) : 54;
+    const marginTwips = Math.round(estimatedLeftMarginPt * 20);
+    const rightTabPosTwips = Math.max(
+      3000,
+      pageWidthTwips - marginTwips * 2
+    );
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const children: any[] = [];
 
     if (totalExtractedChars >= 5) {
-      // Editable digital PDF reconstruction (paragraphs, headings, alignment, & tables)
-      const lines = groupItemsIntoLines(rawItems);
       const fontSizes = lines.map((l) => l.avgFontSize).sort((a, b) => a - b);
       const medianFontSize = fontSizes[Math.floor(fontSizes.length / 2)] || 11;
 
@@ -278,7 +287,8 @@ export async function convertPdfToWord(
           let prefix = "";
           if (prevEndX !== null) {
             const gap = item.x - prevEndX;
-            if (gap > item.fontSize * 0.25 && !runs[runs.length - 1]?.text?.endsWith?.(" ")) {
+            const prevText = runs[runs.length - 1]?.options?.text || "";
+            if (gap > item.fontSize * 0.22 && !String(prevText).endsWith(" ")) {
               prefix = " ";
             }
           }
@@ -290,6 +300,7 @@ export async function convertPdfToWord(
               bold: item.bold || forceBold,
               italics: item.italic,
               size: halfPoints,
+              color: "000000",
               font: "Calibri",
             })
           );
@@ -305,12 +316,12 @@ export async function convertPdfToWord(
         const pageCenter = pageW / 2;
         if (
           Math.abs(center - pageCenter) < pageW * 0.06 &&
-          line.minX > 55 &&
-          line.maxX < pageW - 55
+          line.minX > estimatedLeftMarginPt + 25 &&
+          line.maxX < pageW - estimatedLeftMarginPt - 25
         ) {
           return AlignmentType.CENTER;
         }
-        if (line.minX > pageW * 0.52 && line.maxX > pageW * 0.78) {
+        if (line.minX > pageW * 0.55 && line.maxX > pageW * 0.78) {
           return AlignmentType.RIGHT;
         }
         return AlignmentType.LEFT;
@@ -328,14 +339,14 @@ export async function convertPdfToWord(
                 return new TableCell({
                   width: { size: colWidthPct, type: WidthType.PERCENTAGE },
                   borders: {
-                    top: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
-                    bottom: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
-                    left: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
-                    right: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+                    top: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                    bottom: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                    left: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                    right: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
                   },
                   children: [
                     new Paragraph({
-                      spacing: { after: 40, before: 40 },
+                      spacing: { after: 40, before: 20 },
                       children: seg ? buildRunsForItems(seg.items) : [new TextRun({ text: "" })],
                     }),
                   ],
@@ -350,7 +361,6 @@ export async function convertPdfToWord(
             rows,
           })
         );
-        children.push(new Paragraph({ spacing: { after: 120 }, children: [] }));
       };
 
       let currentParaLines: TextLine[] = [];
@@ -359,8 +369,9 @@ export async function convertPdfToWord(
         if (paraLines.length === 0) return;
 
         const firstLine = paraLines[0];
+        const firstLineText = firstLine.items.map((it) => it.str).join(" ");
         const isHeading =
-          paraLines.length <= 2 && firstLine.avgFontSize >= medianFontSize * 1.25;
+          paraLines.length <= 2 && firstLine.avgFontSize >= medianFontSize * 1.22;
         const alignment = paraLines.length === 1 ? detectAlignment(firstLine) : AlignmentType.LEFT;
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -372,18 +383,25 @@ export async function convertPdfToWord(
           runs.push(...buildRunsForItems(line.items, isHeading));
         });
 
-        const indentPt =
-          alignment === AlignmentType.LEFT ? Math.max(0, Math.round((firstLine.minX - 42) * 0.5)) : 0;
+        const relIndentPt =
+          alignment === AlignmentType.LEFT
+            ? Math.max(0, Math.round(firstLine.minX - estimatedLeftMarginPt))
+            : 0;
+        const isBullet = isListStart(firstLineText);
 
         children.push(
           new Paragraph({
-            heading: isHeading ? HeadingLevel.HEADING_2 : undefined,
             alignment,
             spacing: {
               after: Math.round(spaceAfterPt * 20),
-              line: 276,
+              line: 264, // 1.1x clean spacing
             },
-            indent: indentPt > 10 && indentPt < 180 ? { left: indentPt * 20 } : undefined,
+            indent:
+              isBullet && relIndentPt >= 0
+                ? { left: (relIndentPt + 14) * 20, hanging: 14 * 20 }
+                : relIndentPt > 8 && relIndentPt < 180
+                  ? { left: relIndentPt * 20 }
+                  : undefined,
             children: runs,
           })
         );
@@ -393,11 +411,38 @@ export async function convertPdfToWord(
       while (i < lines.length) {
         const line = lines[i];
 
-        // Detect multi-column / table block (2+ consecutive multi-segment lines, or 3+ columns)
-        if (
-          line.segments.length >= 3 ||
-          (line.segments.length >= 2 && i + 1 < lines.length && lines[i + 1].segments.length >= 2)
-        ) {
+        // 2-column line (e.g., Job Title on left + Date on right): use clean Right Tab Stop!
+        if (line.segments.length === 2) {
+          flushParagraph(currentParaLines, 6);
+          currentParaLines = [];
+
+          const leftSeg = line.segments[0];
+          const rightSeg = line.segments[1];
+          const relIndentPt = Math.max(0, Math.round(leftSeg.x - estimatedLeftMarginPt));
+
+          children.push(
+            new Paragraph({
+              tabStops: [
+                {
+                  type: TabStopType.RIGHT,
+                  position: rightTabPosTwips || TabStopPosition.MAX,
+                },
+              ],
+              spacing: { after: 60, line: 264 },
+              indent: relIndentPt > 8 && relIndentPt < 160 ? { left: relIndentPt * 20 } : undefined,
+              children: [
+                ...buildRunsForItems(leftSeg.items),
+                new TextRun({ text: "\t" }),
+                ...buildRunsForItems(rightSeg.items),
+              ],
+            })
+          );
+          i++;
+          continue;
+        }
+
+        // 3+ column tabular block: use borderless Table
+        if (line.segments.length >= 3) {
           flushParagraph(currentParaLines, 6);
           currentParaLines = [];
 
@@ -425,21 +470,21 @@ export async function convertPdfToWord(
         const lineHeight = Math.max(prev.avgFontSize, line.avgFontSize);
         const lineText = line.items.map((it) => it.str).join(" ");
         const isHeadingBoundary =
-          prev.avgFontSize >= medianFontSize * 1.25 ||
-          line.avgFontSize >= medianFontSize * 1.25;
+          prev.avgFontSize >= medianFontSize * 1.22 ||
+          line.avgFontSize >= medianFontSize * 1.22;
         const isLargeIndentJump = Math.abs(line.minX - prev.minX) > lineHeight * 2.5;
-        const isCentered = detectAlignment(line) !== AlignmentType.LEFT;
+        const isNonLeft = detectAlignment(line) !== AlignmentType.LEFT;
 
         if (
-          verticalGap > lineHeight * 1.45 ||
+          verticalGap > lineHeight * 1.48 ||
           isHeadingBoundary ||
           isLargeIndentJump ||
           isListStart(lineText) ||
-          isCentered
+          isNonLeft
         ) {
           const extraSpacePt = Math.min(
-            18,
-            Math.max(4, Math.round((verticalGap - lineHeight) * 0.5))
+            14,
+            Math.max(3, Math.round((verticalGap - lineHeight) * 0.45))
           );
           flushParagraph(currentParaLines, extraSpacePt);
           currentParaLines = [line];
@@ -485,11 +530,12 @@ export async function convertPdfToWord(
         for (const ocrLine of ocrLines) {
           children.push(
             new Paragraph({
-              spacing: { after: 100, line: 276 },
+              spacing: { after: 100, line: 264 },
               children: [
                 new TextRun({
                   text: ocrLine,
-                  size: 22, // 11pt
+                  size: 22,
+                  color: "000000",
                   font: "Calibri",
                 }),
               ],
@@ -497,7 +543,6 @@ export async function convertPdfToWord(
           );
         }
       } else {
-        // Pure illustration/diagram with zero recognizable text: embed crisp image as last resort
         const imgBlob = await canvasToBlob(canvas, "image/jpeg", 0.92);
         const imgBuffer = await imgBlob.arrayBuffer();
         const printableWidthPx = Math.round(((baseViewport.width - 72) * 96) / 72);
@@ -591,7 +636,6 @@ export async function convertImageToWord(
   const jpgBlob = await canvasToBlob(canvas, "image/jpeg", quality);
   const previewUrl = URL.createObjectURL(jpgBlob);
 
-  // Try OCR on the image first so image documents also become editable Word text if text exists
   const ocrLines = await runOcrOnCanvas(canvas);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -601,11 +645,12 @@ export async function convertImageToWord(
     for (const line of ocrLines) {
       children.push(
         new Paragraph({
-          spacing: { after: 100, line: 276 },
+          spacing: { after: 100, line: 264 },
           children: [
             new TextRun({
               text: line,
               size: 22,
+              color: "000000",
               font: "Calibri",
             }),
           ],
